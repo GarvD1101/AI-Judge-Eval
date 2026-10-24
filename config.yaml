@@ -1,0 +1,47 @@
+seed: 20261024
+prompt_version: v1
+
+providers:
+  groq:
+    base_url: https://api.groq.com/openai/v1
+    api_key_env: GROQ_API_KEY
+  siliconflow:
+    base_url: https://api.siliconflow.com/v1
+    api_key_env: SILICONFLOW_API_KEY
+
+judge:
+  provider: groq
+  model: openai/gpt-oss-20b
+  extra_body: {reasoning_effort: low}
+  max_tokens: 200
+  # Human must confirm these from the provider console limits page.
+  limits:
+    rpm: 25
+    tpm: 7000            # keep below the real per-minute cap
+    rpd: 900
+    daily_token_budget: 150000   # rolling 24h guard, leave headroom
+  concurrency: 3
+
+generator:
+  provider: groq
+  model: null            # chosen at runtime, must NOT be the judge family
+  family_exclude: ["gpt-oss", "openai"]
+  family_prefer: ["llama"]
+  temperature: 0.7
+  max_tokens: 1400
+  limits: {rpm: 25, tpm: 5000, daily_token_budget: 80000}
+  concurrency: 1
+
+profiles:
+  free_groq:
+    n_questions: 36              # prefix of the stratified file order
+    stages:
+      s1_primary: {temperature: 0.0, repeats: 1, subset: all}
+      s2_repeat:  {temperature: 0.7, repeats: 2, subset: {size: 70, stratify_by: type}}
+  funded_full:
+    n_questions: 55
+    stages:
+      s1_primary: {temperature: 0.0, repeats: 1, subset: all}
+      s2_repeat:  {temperature: 0.7, repeats: 3, subset: all}
+
+active_profile: free_groq

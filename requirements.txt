@@ -1,0 +1,12 @@
+openai
+pydantic
+numpy
+pandas
+scipy
+matplotlib
+rapidfuzz
+pyyaml
+python-dotenv
+tenacity
+tqdm
+pytest
