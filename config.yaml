@@ -24,12 +24,14 @@ judge:
 
 generator:
   provider: groq
-  model: null            # chosen at runtime, must NOT be the judge family
+  model: qwen/qwen3.8-27b
+  prompt_version: g2
+  extra_body: null
   family_exclude: ["gpt-oss", "openai"]
-  family_prefer: ["llama"]
+  family_prefer: ["qwen"]
   temperature: 0.7
   max_tokens: 1400
-  limits: {rpm: 25, tpm: 5000, daily_token_budget: 80000}
+  limits: {rpm: 25, tpm: 7000, rpd: 900, daily_token_budget: 150000}
   concurrency: 1
 
 profiles:
