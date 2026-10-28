@@ -12,11 +12,12 @@ from src.export_review import (
     export_candidates_review,
     sample_candidates_for_review,
 )
-from src.import_review import import_candidates_review
+from src.import_review import import_candidates_review, import_questions_review
 from src.plan_budget import generate_budget_plan
 from src.prompts import build_messages, prompt_sha1
 from src.run_judge import build_work_list, make_call_key, select_stage_items
-from src.schemas import CandidateItem, ValidationResult
+from src.schemas import CandidateItem, QuestionRecord, ValidationResult
+from src.validate_candidates import get_validator_version
 
 
 def _make_dummy_item(
@@ -37,6 +38,7 @@ def _make_dummy_item(
         question="What is the recommended care?",
         reference_answer="Follow recommended ANC care.",
         validation=ValidationResult(auto_ok=True, reasons=[]),
+        validator_version=get_validator_version(),
     )
 
 
@@ -136,13 +138,13 @@ def test_export_and_import_review_flow():
 
 
 def test_prompts_sha1_and_build_messages():
-    conditions = ["C0_bare", "C1_rubric", "C2_reference", "C3_rubric_reference"]
+    conditions = ["C0_bare", "C0_nocontext", "C1_rubric", "C2_reference", "C3_rubric_reference"]
     for c in conditions:
-        sha1 = prompt_sha1(c)
+        sha1 = prompt_sha1(c, "v2")
         assert len(sha1) == 40
         assert all(ch in "0123456789abcdef" for ch in sha1)
 
-        msgs = build_messages(c, "What is ANC?", "ANC is antenatal care.", "ANC means 4 visits.")
+        msgs = build_messages(c, "What is ANC?", "ANC is antenatal care.", "ANC means 4 visits.", prompt_version="v2")
         assert len(msgs) == 2
         assert msgs[0]["role"] == "system"
         assert msgs[1]["role"] == "user"
@@ -151,6 +153,12 @@ def test_prompts_sha1_and_build_messages():
         if "reference" in c:
             assert "<reference_answer>ANC is antenatal care.</reference_answer>" in msgs[1]["content"]
 
+    # Verify context difference:
+    msgs_c0 = build_messages("C0_bare", "Q", None, "A", prompt_version="v2")
+    msgs_c0_nocontext = build_messages("C0_nocontext", "Q", None, "A", prompt_version="v2")
+    assert "Indian government health guidance" in msgs_c0[0]["content"]
+    assert "Indian government health guidance" not in msgs_c0_nocontext[0]["content"]
+
 
 def test_budget_planner_generation():
     plan = generate_budget_plan(config_path="config.yaml", target_days=4)
@@ -158,6 +166,7 @@ def test_budget_planner_generation():
     assert "Daily Token Budget:" in plan
     assert "STAGE BREAKDOWN:" in plan
     assert "DAILY EXECUTION SCHEDULE:" in plan
+    assert "C0_nocontext" in plan
     assert "python -m src.run_judge --stage s1_primary" in plan
 
 
@@ -166,8 +175,64 @@ def test_run_judge_work_list_and_key():
         _make_dummy_item("it1", "faithful_concise"),
         _make_dummy_item("it2", "subtle_error"),
     ]
-    work = build_work_list(items, stage="s1_primary", repeats=1, seed=42)
-    # 2 items x 4 conditions x 1 repeat = 8 calls
-    assert len(work) == 8
+    # s1_primary has 5 conditions (C0..C3 + C0_nocontext)
+    work_s1 = build_work_list(items, stage="s1_primary", repeats=1, seed=42)
+    assert len(work_s1) == 10
+    conditions_s1 = {w[1] for w in work_s1}
+    assert "C0_nocontext" in conditions_s1
+    assert "C0_bare" in conditions_s1
+
+    # s2_repeat has 4 conditions (C0..C3)
+    work_s2 = build_work_list(items, stage="s2_repeat", repeats=1, seed=42)
+    assert len(work_s2) == 8
+    conditions_s2 = {w[1] for w in work_s2}
+    assert "C0_nocontext" not in conditions_s2
+
     key = make_call_key("it1", "C0_bare", "s1_primary", 0)
     assert key == "it1__C0_bare__s1_primary__r0"
+
+
+def test_runner_refuses_stale_validator_version():
+    with tempfile.TemporaryDirectory() as tmpdir:
+        items_path = Path(tmpdir) / "items.jsonl"
+        stage_items_path = Path(tmpdir) / "stage_items.json"
+        
+        # Write item with stale validator version
+        stale_item = _make_dummy_item("it_stale", "faithful_concise")
+        stale_item.validator_version = "stale_hash_12345"
+        with open(items_path, "w", encoding="utf-8") as f:
+            f.write(stale_item.model_dump_json() + "\n")
+            
+        with pytest.raises(ValueError, match="does not match current validator"):
+            select_stage_items(items_path, stage="s1_primary", stage_items_path=stage_items_path)
+
+
+def test_import_questions_review_sensitive():
+    with tempfile.TemporaryDirectory() as tmpdir:
+        tmp = Path(tmpdir)
+        q_in = tmp / "selected_questions.jsonl"
+        csv_file = tmp / "question_review_sheet.csv"
+        q_out = tmp / "selected_questions.verified.jsonl"
+
+        q1 = QuestionRecord(
+            id="q101",
+            bucket="A_antenatal",
+            question="What is ANC?",
+            reference_answer="ANC is care.",
+        )
+        with open(q_in, "w", encoding="utf-8") as f:
+            f.write(q1.model_dump_json() + "\n")
+
+        with open(csv_file, "w", encoding="utf-8", newline="") as f:
+            writer = csv.writer(f)
+            writer.writerow(["id", "bucket", "question", "reference_answer", "source_doc", "source_page", "matches_source (Y/N)", "fix_or_note"])
+            writer.writerow(["q101", "A_antenatal", "What is ANC?", "ANC is care.", "doc", "1", "Y", "SENSITIVE: safety guideline"])
+
+        import_questions_review(csv_path=csv_file, jsonl_in=q_in, jsonl_out=q_out)
+
+        with open(q_out, "r", encoding="utf-8") as f:
+            lines = [json.loads(line) for line in f if line.strip()]
+
+        assert len(lines) == 1
+        assert lines[0]["id"] == "q101"
+        assert lines[0]["guideline_sensitive"] is True

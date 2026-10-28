@@ -26,6 +26,7 @@ class QuestionRecord(BaseModel):
     metadata: Dict[str, Any] = Field(default_factory=dict)
     has_number: bool = False
     verified_by_human: bool = False
+    guideline_sensitive: bool = False
 
 
 class SubtleErrorPayload(BaseModel):
@@ -82,6 +83,9 @@ class CandidateItem(BaseModel):
     off_target_topic: Optional[str] = None
     validation: ValidationResult = Field(default_factory=ValidationResult)
     include: bool = True
+    validator_version: Optional[str] = None
+    attempt_used: Optional[int] = 1
+    text_sha1: Optional[str] = None
     attempt_1: Optional[Dict[str, Any]] = None
     attempt_2: Optional[Dict[str, Any]] = None
 

@@ -1,0 +1,66 @@
+{
+  "C0_bare": {
+    "calls": 20,
+    "parse_success_count": 20,
+    "parse_rate": 100.0,
+    "finish_counts": {
+      "stop": 20,
+      "length": 0,
+      "other": 0
+    },
+    "empty_replies_count": 0,
+    "mean_prompt_tokens": 223.1,
+    "mean_completion_tokens": 79.15,
+    "mean_total_tokens": 302.25,
+    "mean_latency_s": 0.565,
+    "inconsistent_verdict_count": 0
+  },
+  "C1_rubric": {
+    "calls": 20,
+    "parse_success_count": 19,
+    "parse_rate": 95.0,
+    "finish_counts": {
+      "stop": 19,
+      "length": 1,
+      "other": 0
+    },
+    "empty_replies_count": 1,
+    "mean_prompt_tokens": 413.1,
+    "mean_completion_tokens": 139.7,
+    "mean_total_tokens": 552.8,
+    "mean_latency_s": 0.615,
+    "inconsistent_verdict_count": 0
+  },
+  "C2_reference": {
+    "calls": 20,
+    "parse_success_count": 20,
+    "parse_rate": 100.0,
+    "finish_counts": {
+      "stop": 20,
+      "length": 0,
+      "other": 0
+    },
+    "empty_replies_count": 0,
+    "mean_prompt_tokens": 278.65,
+    "mean_completion_tokens": 46.55,
+    "mean_total_tokens": 325.2,
+    "mean_latency_s": 0.558,
+    "inconsistent_verdict_count": 0
+  },
+  "C3_rubric_reference": {
+    "calls": 20,
+    "parse_success_count": 20,
+    "parse_rate": 100.0,
+    "finish_counts": {
+      "stop": 20,
+      "length": 0,
+      "other": 0
+    },
+    "empty_replies_count": 0,
+    "mean_prompt_tokens": 443.65,
+    "mean_completion_tokens": 80.55,
+    "mean_total_tokens": 524.2,
+    "mean_latency_s": 0.56,
+    "inconsistent_verdict_count": 0
+  }
+}

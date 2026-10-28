@@ -16,6 +16,7 @@ logger = logging.getLogger("plan_budget")
 # Default spec token estimates if pilot stats not yet available (Section 9)
 DEFAULT_CONDITION_TOKENS = {
     "C0_bare": 280,              # ~220 prompt + ~60 completion
+    "C0_nocontext": 280,         # ~220 prompt + ~60 completion (v1 system prompt)
     "C1_rubric": 540,            # ~480 prompt + ~60 completion
     "C2_reference": 380,         # ~320 prompt + ~60 completion
     "C3_rubric_reference": 660,  # ~600 prompt + ~60 completion
@@ -34,6 +35,8 @@ def load_token_stats(pilot_stats_path: Path | str = "results/pilot_stats.json") 
                 if isinstance(vals, dict) and "mean_total_tokens" in vals:
                     stats[cond] = vals["mean_total_tokens"]
             if stats:
+                if "C0_nocontext" not in stats and "C0_bare" in stats:
+                    stats["C0_nocontext"] = stats["C0_bare"]
                 logger.info("Loaded measured tokens from pilot stats: %s", stats)
                 return stats
         except Exception as e:
@@ -47,18 +50,19 @@ def estimate_items_count(
     n_questions: int = 36,
 ) -> int:
     """Determine or estimate number of candidate items for evaluation."""
-    for p in [items_path, "data/candidates/items_all.jsonl"]:
-        path = Path(p)
-        if path.is_file():
-            count = 0
-            with open(path, "r", encoding="utf-8") as f:
-                for line in f:
-                    if line.strip():
-                        count += 1
-            if count > 0:
-                return count
+    final_p = Path(items_path)
+    if final_p.is_file():
+        count = sum(1 for line in open(final_p, "r", encoding="utf-8") if line.strip())
+        if count > 0:
+            return count
 
-    # Approx 5.7 valid items per question across 6 types
+    all_p = Path("data/candidates/items_all.jsonl")
+    if all_p.is_file():
+        count = sum(1 for line in open(all_p, "r", encoding="utf-8") if line.strip())
+        if count >= n_questions * 4:
+            return count
+
+    # Spec Section 9 default: about 205 items for 36 questions (~5.7 valid items/question)
     return int(n_questions * 5.7)
 
 
@@ -76,35 +80,51 @@ def generate_budget_plan(
     provider_name = settings.judge.provider
     limits = settings.judge.limits
     daily_budget = limits.daily_token_budget
+    plan_safety_factor = getattr(limits, "plan_safety_factor", getattr(settings, "plan_safety_factor", 0.85))
+    effective_daily_budget = int(daily_budget * plan_safety_factor)
     tpm = limits.tpm
     rpm = limits.rpm
 
     n_questions = settings.current_profile.n_questions
     n_items = estimate_items_count(n_questions=n_questions)
 
-    # Stage 1: s1_primary (1 call per condition per item)
-    s1_calls = n_items * 4
-    s1_tokens = int(s1_calls * mean_token_per_call)
-    s1_days = s1_tokens / daily_budget
+    # Stage 1: s1_primary (conditions: C0_bare, C1_rubric, C2_reference, C3_rubric_reference + C0_nocontext)
+    s1_cfg = settings.current_profile.stages.get("s1_primary")
+    s1_conditions = s1_cfg.conditions if (s1_cfg and s1_cfg.conditions) else [
+        "C0_bare", "C1_rubric", "C2_reference", "C3_rubric_reference", "C0_nocontext"
+    ]
+    s1_calls = n_items * len(s1_conditions)
+    s1_tokens_per_item = sum(token_stats.get(c, DEFAULT_CONDITION_TOKENS.get(c, 400.0)) for c in s1_conditions)
+    s1_tokens = int(n_items * s1_tokens_per_item)
+    s1_days = s1_tokens / effective_daily_budget
 
-    # Stage 2: s2_repeat (subset of items x 4 conditions x repeats)
-    # Typically 50% subset with 3 repeats (as per Section 9 and s2_repeat config)
-    s2_repeats = (
-        settings.current_profile.stages["s2_repeat"].repeats
-        if "s2_repeat" in settings.current_profile.stages
-        else 3
-    )
-    s2_items = max(20, n_items // 2)
-    s2_calls = s2_items * 4 * s2_repeats
-    s2_tokens = int(s2_calls * mean_token_per_call)
-    s2_days = s2_tokens / daily_budget
+    # Extra C0_nocontext details
+    c0_nocontext_calls = n_items if "C0_nocontext" in s1_conditions else 0
+    c0_nocontext_tok_avg = token_stats.get("C0_nocontext", token_stats.get("C0_bare", 280.0))
+    c0_nocontext_tokens = int(c0_nocontext_calls * c0_nocontext_tok_avg)
+
+    # Stage 2: s2_repeat (conditions: C0..C3 x repeats)
+    s2_cfg = settings.current_profile.stages.get("s2_repeat")
+    s2_conditions = s2_cfg.conditions if (s2_cfg and s2_cfg.conditions) else [
+        "C0_bare", "C1_rubric", "C2_reference", "C3_rubric_reference"
+    ]
+    s2_repeats = s2_cfg.repeats if s2_cfg else 2
+    if s2_cfg and isinstance(s2_cfg.subset, dict) and "size" in s2_cfg.subset:
+        s2_items = min(n_items, int(s2_cfg.subset["size"]))
+    else:
+        s2_items = max(20, n_items // 2)
+    s2_calls = s2_items * len(s2_conditions) * s2_repeats
+    s2_tokens_per_item = sum(token_stats.get(c, DEFAULT_CONDITION_TOKENS.get(c, 400.0)) for c in s2_conditions)
+    s2_tokens = int(s2_items * s2_tokens_per_item * s2_repeats)
+    s2_days = s2_tokens / effective_daily_budget
 
     total_calls = s1_calls + s2_calls
     total_tokens = s1_tokens + s2_tokens
-    total_days = math.ceil(total_tokens / daily_budget)
+    total_days = math.ceil(total_tokens / effective_daily_budget)
 
     # Max calls per day given daily budget
-    max_calls_per_day = int(daily_budget / mean_token_per_call)
+    mean_token_per_call = total_tokens / total_calls if total_calls > 0 else mean_token_per_call
+    max_calls_per_day = int(effective_daily_budget / mean_token_per_call)
 
     lines = []
     lines.append("=" * 72)
@@ -112,17 +132,19 @@ def generate_budget_plan(
     lines.append("=" * 72)
     lines.append(f"Active Profile:           {profile}")
     lines.append(f"Judge Model:              {settings.judge.model} ({provider_name})")
-    lines.append(f"Daily Token Budget:       {daily_budget:,} tokens / day")
+    lines.append(f"Daily Token Budget:       {daily_budget:,} tokens / day (effective: {effective_daily_budget:,} with safety factor {plan_safety_factor})")
     lines.append(f"Rate Limits:              {rpm} RPM, {tpm:,} TPM")
     lines.append(f"Estimated Avg Tokens/Call:{mean_token_per_call:.1f} tokens")
     lines.append(f"Total Evaluated Items:    ~{n_items} items ({n_questions} questions)")
     lines.append("-" * 72)
     lines.append("STAGE BREAKDOWN:")
     lines.append(f"  • Stage 1 (s1_primary, temp 0.0):")
-    lines.append(f"      Calls:  {s1_calls:,} calls ({n_items} items × 4 conditions)")
+    lines.append(f"      Calls:  {s1_calls:,} calls ({n_items} items × {len(s1_conditions)} conditions: C0..C3 + C0_nocontext)")
     lines.append(f"      Tokens: ~{s1_tokens:,} tokens ({s1_days:.2f} budget-days)")
+    if c0_nocontext_calls > 0:
+        lines.append(f"      - Extra condition C0_nocontext: {c0_nocontext_calls:,} calls, ~{c0_nocontext_tokens:,} tokens")
     lines.append(f"  • Stage 2 (s2_repeat, temp 0.7):")
-    lines.append(f"      Calls:  {s2_calls:,} calls ({s2_items} items × 4 conditions × {s2_repeats} repeats)")
+    lines.append(f"      Calls:  {s2_calls:,} calls ({s2_items} items × {len(s2_conditions)} conditions × {s2_repeats} repeats)")
     lines.append(f"      Tokens: ~{s2_tokens:,} tokens ({s2_days:.2f} budget-days)")
     lines.append("-" * 72)
     lines.append(f"TOTAL PROJECTED USAGE:     {total_calls:,} calls, ~{total_tokens:,} tokens")
@@ -160,7 +182,7 @@ def generate_budget_plan(
         alt_s2_calls = alt_s2_items * 4 * s2_repeats
         alt_s2_tokens = int(alt_s2_calls * mean_token_per_call)
         alt_total_tokens = s1_tokens + alt_s2_tokens
-        alt_days = math.ceil(alt_total_tokens / daily_budget)
+        alt_days = math.ceil(alt_total_tokens / effective_daily_budget)
         lines.append(f"ALTERNATIVE PLAN (Fits strictly in {alt_days} days):")
         lines.append(f"  Reduce Stage 2 repeat items to {alt_s2_items} items ({alt_s2_calls} calls, ~{alt_s2_tokens:,} tokens)")
         lines.append(f"  Total: ~{alt_total_tokens:,} tokens -> {alt_days} days")

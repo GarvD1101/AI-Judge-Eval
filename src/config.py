@@ -21,6 +21,7 @@ class LimitsConfig(BaseModel):
     tpm: int = 7000
     rpd: Optional[int] = 900
     daily_token_budget: int = 150000
+    plan_safety_factor: float = 0.85
 
 
 class JudgeConfig(BaseModel):
@@ -28,7 +29,7 @@ class JudgeConfig(BaseModel):
     provider: str = "groq"
     model: str = "openai/gpt-oss-20b"
     extra_body: Dict[str, Any] = Field(default_factory=lambda: {"reasoning_effort": "low"})
-    max_tokens: int = 200
+    max_tokens: int = 400
     limits: LimitsConfig = Field(default_factory=LimitsConfig)
     concurrency: int = 3
 
@@ -45,7 +46,7 @@ class GeneratorConfig(BaseModel):
     model_config = ConfigDict(frozen=True)
     provider: str = "groq"
     model: Optional[str] = "qwen/qwen3.8-27b"
-    prompt_version: str = "g2"
+    prompt_version: str = "g3"
     extra_body: Optional[Dict[str, Any]] = None
     family_exclude: List[str] = Field(default_factory=lambda: ["gpt-oss", "openai"])
     family_prefer: List[str] = Field(default_factory=lambda: ["qwen"])
@@ -60,6 +61,7 @@ class StageConfig(BaseModel):
     temperature: float = 0.0
     repeats: int = 1
     subset: Any = "all"
+    conditions: Optional[List[str]] = None
 
 
 class ProfileConfig(BaseModel):
@@ -71,7 +73,8 @@ class ProfileConfig(BaseModel):
 class Settings(BaseModel):
     model_config = ConfigDict(frozen=True)
     seed: int = 20261024
-    prompt_version: str = "v1"
+    prompt_version: str = "v2"
+    plan_safety_factor: float = 0.85
     providers: Dict[str, ProviderConfig]
     judge: JudgeConfig
     generator: GeneratorConfig

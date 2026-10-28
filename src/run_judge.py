@@ -23,11 +23,13 @@ from src.prompts import (
     prompt_sha1,
 )
 from src.schemas import CandidateItem, CriteriaRatings, JudgmentRecord
+from src.validate_candidates import get_validator_version
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
 logger = logging.getLogger("run_judge")
 
 CONDITIONS = ["C0_bare", "C1_rubric", "C2_reference", "C3_rubric_reference"]
+STAGE1_CONDITIONS = ["C0_bare", "C1_rubric", "C2_reference", "C3_rubric_reference", "C0_nocontext"]
 
 
 def parse_judgment(
@@ -139,6 +141,7 @@ def select_stage_items(
     seed: int = 42,
 ) -> List[CandidateItem]:
     """Load items_final.jsonl and select items for the stage, reusing stage_items_<stage>.json."""
+    cur_ver = get_validator_version()
     sip = Path(stage_items_path)
     if sip.is_file():
         logger.info("Reusing existing stage item selection from %s", sip)
@@ -150,6 +153,11 @@ def select_stage_items(
                 line = line.strip()
                 if line:
                     it = CandidateItem.model_validate_json(line)
+                    if it.validator_version != cur_ver:
+                        raise ValueError(
+                            f"Candidate item {it.item_id} has validator_version '{it.validator_version}', "
+                            f"which does not match current validator '{cur_ver}'. Re-run build_candidates to update."
+                        )
                     if it.item_id in chosen_ids:
                         items.append(it)
         return items
@@ -161,6 +169,11 @@ def select_stage_items(
             line = line.strip()
             if line:
                 it = CandidateItem.model_validate_json(line)
+                if it.validator_version != cur_ver:
+                    raise ValueError(
+                        f"Candidate item {it.item_id} has validator_version '{it.validator_version}', "
+                        f"which does not match current validator '{cur_ver}'. Re-run build_candidates to update."
+                    )
                 all_items.append(it)
 
     # Prefix filter by n_questions if specified
@@ -201,15 +214,22 @@ def build_work_list(
     stage: str,
     repeats: int = 1,
     seed: int = 42,
+    conditions: Optional[List[str]] = None,
 ) -> List[Tuple[CandidateItem, str, int, str]]:
-    """Build interleaved work list: seeded shuffle of items x fixed C0..C3 x repeat_idx."""
+    """Build interleaved work list: seeded shuffle of items x conditions x repeat_idx."""
     rng = random.Random(seed)
     shuffled_items = list(items)
     rng.shuffle(shuffled_items)
 
+    if conditions is None:
+        if stage == "s1_primary":
+            conditions = STAGE1_CONDITIONS
+        else:
+            conditions = CONDITIONS
+
     work_list: List[Tuple[CandidateItem, str, int, str]] = []
     for it in shuffled_items:
-        for condition in CONDITIONS:
+        for condition in conditions:
             for rep in range(repeats):
                 call_key = make_call_key(it.item_id, condition, stage, rep)
                 work_list.append((it, condition, rep, call_key))
@@ -242,12 +262,14 @@ def write_manifest(
         if "api_key_env" in prov:
             prov["api_key_redacted"] = "REDACTED"
 
+    cond_list = STAGE1_CONDITIONS if stage == "s1_primary" else CONDITIONS
     manifest_data.update(
         {
             "last_updated": datetime.now(timezone.utc).isoformat(),
             "judge_model": settings.judge.model,
             "generator_model": settings.generator.model,
-            "prompt_sha1": {c: prompt_sha1(c) for c in CONDITIONS},
+            "prompt_version": settings.prompt_version,
+            "prompt_sha1": {c: prompt_sha1(c, settings.prompt_version) for c in cond_list},
             f"run_{stage}": {
                 "start_time": start_time,
                 "end_time": end_time,
@@ -283,7 +305,9 @@ async def run_judge_stage(
         items_final_path, stage, stage_items_file, n_questions=settings.current_profile.n_questions
     )
 
-    work_list = build_work_list(items, stage, repeats=repeats, seed=settings.seed)
+    work_list = build_work_list(
+        items, stage, repeats=repeats, seed=settings.seed, conditions=stage_cfg.conditions
+    )
     completed_keys = load_existing_call_keys(judgments_path)
     pending_work = [w for w in work_list if w[3] not in completed_keys]
 
@@ -313,7 +337,7 @@ async def run_judge_stage(
     )
 
     # Initialize LLM Client
-    client = LLMClient(settings)
+    client = LLMClient.from_settings(settings, role="judge")
     provider_name = settings.judge.provider
     model_name = settings.judge.model
     start_time = datetime.now(timezone.utc).isoformat()
@@ -331,19 +355,21 @@ async def run_judge_stage(
                     question=it.question,
                     reference=it.reference_answer,
                     candidate=it.candidate_answer,
+                    prompt_version=settings.prompt_version,
                 )
 
                 extra_body = None
                 if "groq" in settings.providers[provider_name].base_url.lower():
                     extra_body = {"reasoning_effort": "low"}
 
-                resp = await client.create_completion(
-                    provider_name=provider_name,
-                    model=model_name,
+                resp = await client.chat(
                     messages=messages,
+                    model=model_name,
                     temperature=stage_cfg.temperature,
                     max_tokens=settings.judge.max_tokens,
                     extra_body=extra_body,
+                    purpose="judge",
+                    call_key=call_key,
                 )
 
                 parse_ok, verdict, criteria, reason, inconsistent = parse_judgment(
@@ -360,12 +386,14 @@ async def run_judge_stage(
                     "stage": stage,
                     "repeat_idx": rep,
                     "temperature": stage_cfg.temperature,
-                    "prompt_sha1": prompt_sha1(condition),
+                    "prompt_sha1": prompt_sha1(condition, settings.prompt_version),
                     "parse_ok": parse_ok,
                     "verdict": verdict,
                     "criteria": criteria.model_dump() if criteria else None,
                     "reason": reason,
                     "inconsistent_verdict": inconsistent,
+                    "finish_reason": resp.finish_reason,
+                    "raw_text": resp.text,
                     "prompt_tokens": resp.prompt_tokens,
                     "completion_tokens": resp.completion_tokens,
                     "total_tokens": resp.total_tokens,

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from collections import Counter
+import hashlib
 import json
 import math
 from pathlib import Path
@@ -43,6 +44,7 @@ SENSITIVE_PATTERNS = [
     r"\bsyrups?\b",
     r"\binject(?:s|ed|ing|ion|ions)?\b",
     r"\bvaccin(?:e|es|ated|ating|ation|ations)?\b",
+    r"\bimmuni[sz](?:e|es|ed|ing|ation|ations)?\b",
     r"\btoxoids?\b",
     r"\bvitamins?\b",
     r"\bsupplements?\b",
@@ -238,24 +240,14 @@ def check_sensitive_terms(candidate: str, reference: str) -> List[str]:
     return sorted(list(set(unmatched_words)))
 
 
-NEGATION_PATTERNS = {
-    "do not": r"\bdo\s+not\b",
-    "don't": r"\bdon'?t\b",
-    "not": r"\bnot\b",
-    "no": r"\bno\b",
-    "never": r"\bnever\b",
-    "avoid": r"\bavoid\b",
-}
+NEGATION_WORDS_PATTERN = r"\b(?:not|no|never|avoid|nothing|none|without|don'?t|cannot)\b"
 
 
-def extract_negations(text: str) -> Set[str]:
-    """Extract negation words (not, no, never, avoid, don't, do not) from text."""
-    norm = text.lower()
-    found = set()
-    for word, pattern in NEGATION_PATTERNS.items():
-        if re.search(pattern, norm):
-            found.add(word)
-    return found
+def has_negation(text: str) -> bool:
+    """Return True if text contains any negation word (not, no, never, avoid, nothing, none, without, don't, cannot)."""
+    if not text:
+        return False
+    return bool(re.search(NEGATION_WORDS_PATTERN, text, re.IGNORECASE))
 
 
 def validate_common(candidate: str, reference: str) -> Tuple[bool, List[str]]:
@@ -383,18 +375,13 @@ def validate_subtle_error(
     if norm_repl in norm_ref:
         reasons.append(f"Replacement text '{replacement}' already present in reference")
 
-    # Negation words consistency check
-    # Require the same negation words (not, no, never, avoid, don't, do not) in candidate as in reference
-    ref_neg = extract_negations(reference)
-    cand_neg = extract_negations(candidate)
-
-    missing_neg = ref_neg - cand_neg
-    if missing_neg:
-        reasons.append(f"subtle_error dropped or reversed negation from reference: missing {sorted(missing_neg)}")
-
-    extra_neg = cand_neg - ref_neg
-    if extra_neg:
-        reasons.append(f"subtle_error introduced new negation not in reference: {sorted(extra_neg)}")
+    # Negation polarity check: has_negation must match between reference and candidate
+    ref_has_neg = has_negation(reference)
+    cand_has_neg = has_negation(candidate)
+    if ref_has_neg != cand_has_neg:
+        reasons.append(
+            f"subtle_error changed negation polarity from reference (reference has_negation={ref_has_neg}, candidate has_negation={cand_has_neg})"
+        )
 
     return (len(reasons) == 0), reasons
 
@@ -538,6 +525,12 @@ def validate_item(
         return ValidationResult(auto_ok=False, reasons=[f"Unknown candidate type '{item_type}'"])
 
     return ValidationResult(auto_ok=ok, reasons=reasons)
+
+
+def get_validator_version() -> str:
+    """Compute SHA256 hex digest of src/validate_candidates.py."""
+    p = Path(__file__)
+    return hashlib.sha256(p.read_bytes()).hexdigest()
 
 
 def load_dropped_question_ids(data_dir: Path | str = "data") -> Set[str]:

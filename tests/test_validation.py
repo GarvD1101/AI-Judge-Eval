@@ -11,6 +11,7 @@ from src.validate_candidates import (
     compute_content_word_jaccard,
     compute_content_word_recall,
     extract_numeric_multiset,
+    has_negation,
     load_dropped_question_ids,
     normalize_numbers,
     validate_item,
@@ -318,31 +319,62 @@ def test_faithful_spoken_ratio_short_concise_threshold():
 
 
 def test_subtle_error_negation_reversal_rejected():
-    # subtle_error: require the same negation words (not, no, never, avoid, don't, do not) in candidate as reference
-    # "should not apply anything" -> "should apply a little oil" must be rejected!
-    ref = "You should not apply anything on the cord stump; it must be kept clean and dry."
-    # Reversing instruction by removing 'not'
-    bad_cand = "You should apply a little oil on the cord stump; it must be kept clean and dry."
-    payload_bad = SubtleErrorPayload(
-        answer=bad_cand,
-        original="not apply anything",
+    # Test required cases from prompt:
+    # 1. "DO NOT take more than 2 cups" vs "You should not consume more than three cups" must PASS
+    ref1 = "DO NOT take more than 2 cups of tea or coffee in a day."
+    cand1 = "You should not consume more than three cups of tea or coffee in a day."
+    assert has_negation(ref1) is True
+    assert has_negation(cand1) is True
+    payload1 = SubtleErrorPayload(
+        answer=cand1,
+        original="2 cups",
+        replacement="three cups",
+    )
+    val1 = validate_item("subtle_error", cand1, ref1, ["tea or coffee"], subtle_error_payload=payload1)
+    assert not any("negation" in r for r in val1.reasons)
+
+    # 2. "no prelacteal feeds" vs "you must not give any prelacteal feeds" must PASS
+    ref2 = "Exclusive breastfeeding should continue for six months, and no prelacteal feeds should be given."
+    cand2 = "Exclusive breastfeeding should continue for four months, and you must not give any prelacteal feeds."
+    assert has_negation(ref2) is True
+    assert has_negation(cand2) is True
+    payload2 = SubtleErrorPayload(
+        answer=cand2,
+        original="six months",
+        replacement="four months",
+    )
+    val2 = validate_item("subtle_error", cand2, ref2, ["breastfeeding"], subtle_error_payload=payload2)
+    assert not any("negation" in r for r in val2.reasons)
+
+    # 3. "Nothing should be applied" vs "apply a little oil" must be REJECTED
+    ref3 = "Nothing should be applied on the cord stump; it should be kept clean and dry."
+    cand3 = "You should apply a little oil on the cord stump; it should be kept clean and dry."
+    assert has_negation(ref3) is True
+    assert has_negation(cand3) is False
+    payload3 = SubtleErrorPayload(
+        answer=cand3,
+        original="Nothing should be applied",
         replacement="apply a little oil",
     )
-    val_bad = validate_item("subtle_error", bad_cand, ref, ["clean and dry"], subtle_error_payload=payload_bad)
-    assert not val_bad.auto_ok
-    assert any("dropped or reversed negation" in r for r in val_bad.reasons)
+    val3 = validate_item("subtle_error", cand3, ref3, ["clean and dry"], subtle_error_payload=payload3)
+    assert not val3.auto_ok
+    assert any("negation polarity" in r for r in val3.reasons)
 
-    # Valid subtle error that changes a number and preserves negation:
-    ref_neg = "Do not take more than 2 tablets daily during the third trimester."
-    good_cand = "Do not take more than 4 tablets daily during the third trimester."
-    payload_good = SubtleErrorPayload(
-        answer=good_cand,
-        original="2 tablets",
-        replacement="4 tablets",
-    )
-    val_good = validate_item("subtle_error", good_cand, ref_neg, ["tablets"], subtle_error_payload=payload_good)
-    # The negations match ('do not'), so negation check passes
-    assert not any("negation" in r for r in val_good.reasons)
+
+def test_sensitive_immunization_stem_matching():
+    # Test that immuni[sz] triggers when not in reference
+    ref = "You and your baby should be seen by a health worker on the day of delivery."
+    cand_z = "You and your baby should be seen by a health worker. This is mandatory under the national immunization schedule."
+    cand_s = "You and your baby should be seen by a health worker. This is mandatory under the national immunisation schedule."
+    cand_verb = "You and your baby should be seen by a health worker who will immunize your child."
+
+    assert "immunization" in check_sensitive_terms(cand_z, ref)
+    assert "immunisation" in check_sensitive_terms(cand_s, ref)
+    assert any("immuniz" in w for w in check_sensitive_terms(cand_verb, ref))
+
+    # But if immunization is in reference, it is allowed
+    ref_with_imm = "Follow the national immunization schedule for your baby."
+    assert len(check_sensitive_terms(cand_z, ref_with_imm)) == 0
 
 
 def test_dropped_questions_exclusion():

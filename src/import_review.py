@@ -18,6 +18,7 @@ def import_questions_review(
     csv_path: Path | str = "data/question_review_sheet.csv",
     jsonl_in: Path | str = "data/selected_questions.jsonl",
     jsonl_out: Path | str = "data/selected_questions.verified.jsonl",
+    dropped_path: Path | str = "data/dropped_questions.jsonl",
 ):
     """Import question review sheet and produce verified JSONL."""
     csv_file = Path(csv_path)
@@ -33,19 +34,46 @@ def import_questions_review(
                 q = QuestionRecord.model_validate_json(line)
                 questions[q.id] = q
 
+    # Read dropped questions if present
+    dropped_ids: Set[str] = set()
+    dp = Path(dropped_path)
+    if dp.is_file():
+        with open(dp, "r", encoding="utf-8") as f:
+            for line in f:
+                line = line.strip()
+                if line:
+                    try:
+                        d_entry = json.loads(line)
+                        if "id" in d_entry:
+                            dropped_ids.add(d_entry["id"])
+                    except Exception:
+                        pass
+
     verified_questions: List[QuestionRecord] = []
-    dropped_count = 0
+    dropped_list: List[str] = sorted(list(dropped_ids))
 
     with open(csv_file, "r", encoding="utf-8-sig") as f:
         reader = csv.DictReader(f)
         for row in reader:
             qid = row.get("id")
-            if not qid or qid not in questions:
+            if not qid:
+                continue
+
+            if qid in dropped_ids:
+                if qid not in dropped_list:
+                    dropped_list.append(qid)
+                continue
+
+            if qid not in questions:
                 continue
 
             q = questions[qid]
             match_val = (row.get("matches_source (Y/N)") or "").strip().upper()
             corrected = (row.get("corrected_reference") or "").strip()
+            fix_or_note = (row.get("fix_or_note") or "").strip()
+
+            if fix_or_note.upper().startswith("SENSITIVE"):
+                q.guideline_sensitive = True
 
             if match_val == "Y":
                 q.verified_by_human = True
@@ -59,7 +87,8 @@ def import_questions_review(
                     verified_questions.append(q)
                 else:
                     # Drop row marked N with no correction
-                    dropped_count += 1
+                    if qid not in dropped_list:
+                        dropped_list.append(qid)
                     logger.info("Dropping uncorrected question marked N: %s", qid)
             else:
                 # Neither Y nor N marked yet
@@ -77,11 +106,24 @@ def import_questions_review(
         for q in verified_questions:
             f.write(q.model_dump_json() + "\n")
 
+    sensitive_ids = [q.id for q in verified_questions if q.guideline_sensitive]
+
+    print("\n" + "=" * 70)
+    print("QUESTION REVIEW IMPORT SUMMARY")
+    print("=" * 70)
+    print(f"Total Verified Questions:        {len(verified_questions)}")
+    print(f"Total Guideline-Sensitive:       {len(sensitive_ids)} questions")
+    print(f"Guideline-Sensitive IDs:         {sensitive_ids}")
+    print(f"Total Dropped Questions:         {len(dropped_list)}")
+    print(f"Dropped Question IDs:            {dropped_list}")
+    print(f"Output File:                     {jsonl_out}")
+    print("=" * 70)
+
     logger.info(
         "Successfully wrote %d verified questions to %s (dropped %d).",
         len(verified_questions),
         jsonl_out,
-        dropped_count,
+        len(dropped_list),
     )
 
 

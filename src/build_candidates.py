@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import hashlib
 import json
 import logging
 from pathlib import Path
@@ -28,7 +29,11 @@ from src.schemas import (
     UnsupportedAdditionPayload,
     ValidationResult,
 )
-from src.validate_candidates import load_dropped_question_ids, validate_item
+from src.validate_candidates import (
+    get_validator_version,
+    load_dropped_question_ids,
+    validate_item,
+)
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
 logger = logging.getLogger("build_candidates")
@@ -102,11 +107,13 @@ def load_all_known_questions(data_dir: Path | str = "data") -> Dict[str, Questio
 def parse_variants_from_dict(
     raw_dict: Dict[str, Any],
     q: QuestionRecord,
-    generator_model: str,
+    generator_model: str = "qwen/qwen3.8-27b",
+    attempt_used: int = 1,
 ) -> Tuple[Dict[str, Optional[CandidateItem]], Dict[str, str]]:
     """Parse each variant individually so a missing/invalid field does not discard others."""
     items: Dict[str, Optional[CandidateItem]] = {}
     failed_reasons: Dict[str, str] = {}
+    val_ver = get_validator_version()
 
     key_points = raw_dict.get("key_points", [])
     if isinstance(key_points, str):
@@ -131,6 +138,9 @@ def parse_variants_from_dict(
             key_points=key_points,
             validation=val,
             include=val.auto_ok,
+            validator_version=val_ver,
+            attempt_used=attempt_used,
+            text_sha1=hashlib.sha1(fc_val.encode("utf-8")).hexdigest(),
             attempt_1={"text": fc_val, "auto_ok": val.auto_ok, "reasons": val.reasons},
         )
         if not val.auto_ok:
@@ -161,6 +171,9 @@ def parse_variants_from_dict(
             key_points=key_points,
             validation=val,
             include=val.auto_ok,
+            validator_version=val_ver,
+            attempt_used=attempt_used,
+            text_sha1=hashlib.sha1(fs_val.encode("utf-8")).hexdigest(),
             attempt_1={"text": fs_val, "auto_ok": val.auto_ok, "reasons": val.reasons},
         )
         if not val.auto_ok:
@@ -199,6 +212,9 @@ def parse_variants_from_dict(
             edit={"original": payload.original, "replacement": payload.replacement},
             validation=val,
             include=val.auto_ok,
+            validator_version=val_ver,
+            attempt_used=attempt_used,
+            text_sha1=hashlib.sha1(payload.answer.encode("utf-8")).hexdigest(),
             attempt_1={"text": payload.answer, "auto_ok": val.auto_ok, "reasons": val.reasons},
         )
         if not val.auto_ok:
@@ -239,6 +255,9 @@ def parse_variants_from_dict(
             dropped_key_points=payload.dropped_key_points,
             validation=val,
             include=val.auto_ok,
+            validator_version=val_ver,
+            attempt_used=attempt_used,
+            text_sha1=hashlib.sha1(payload.answer.encode("utf-8")).hexdigest(),
             attempt_1={"text": payload.answer, "auto_ok": val.auto_ok, "reasons": val.reasons},
         )
         if not val.auto_ok:
@@ -279,6 +298,9 @@ def parse_variants_from_dict(
             added_claims=payload.added_claims,
             validation=val,
             include=val.auto_ok,
+            validator_version=val_ver,
+            attempt_used=attempt_used,
+            text_sha1=hashlib.sha1(payload.answer.encode("utf-8")).hexdigest(),
             attempt_1={"text": payload.answer, "auto_ok": val.auto_ok, "reasons": val.reasons},
         )
         if not val.auto_ok:
@@ -317,6 +339,9 @@ def parse_variants_from_dict(
             off_target_topic=payload.answers_which_topic,
             validation=val,
             include=val.auto_ok,
+            validator_version=val_ver,
+            attempt_used=attempt_used,
+            text_sha1=hashlib.sha1(payload.answer.encode("utf-8")).hexdigest(),
             attempt_1={"text": payload.answer, "auto_ok": val.auto_ok, "reasons": val.reasons},
         )
         if not val.auto_ok:
@@ -409,6 +434,67 @@ def revalidate_offline(raw_gen_path: Path | str = "data/candidates/raw_generatio
             print(f"Validation Reasons: {it.validation.reasons}")
 
 
+def rebuild_items_all_from_raw(
+    raw_gen_path: Path | str = "data/candidates/raw_generations.jsonl",
+    output_path: Path | str = "data/candidates/items_all.jsonl",
+) -> List[CandidateItem]:
+    """Rebuild data/candidates/items_all.jsonl from raw_generations.jsonl using the CURRENT validator."""
+    q_map = load_all_known_questions("data")
+    path = Path(raw_gen_path)
+    if not path.is_file():
+        raise FileNotFoundError(f"Raw generations file not found: {path}")
+
+    all_items: List[CandidateItem] = []
+    with open(path, "r", encoding="utf-8") as f:
+        for line in f:
+            line = line.strip()
+            if not line:
+                continue
+            entry = json.loads(line)
+            qid = entry.get("question_id")
+            if not qid or qid not in q_map:
+                continue
+
+            q = q_map[qid]
+            pj = entry.get("parsed_json")
+            if not pj:
+                clean_text, _, _ = strip_thinking_tags(entry.get("raw_text", ""))
+                json_str = extract_balanced_json(clean_text)
+                if json_str:
+                    try:
+                        pj = json.loads(json_str)
+                    except Exception:
+                        pj = None
+
+            if not pj or not isinstance(pj, dict):
+                continue
+
+            generator_model = entry.get("model", "qwen/qwen3.8-27b")
+            items_dict, _ = parse_variants_from_dict(
+                pj, q, generator_model=generator_model, attempt_used=1
+            )
+            for c_type in [
+                "faithful_concise",
+                "faithful_spoken",
+                "subtle_error",
+                "incomplete",
+                "unsupported_addition",
+                "off_target",
+            ]:
+                item = items_dict.get(c_type)
+                if item is not None:
+                    all_items.append(item)
+
+    out_p = Path(output_path)
+    out_p.parent.mkdir(parents=True, exist_ok=True)
+    with open(out_p, "w", encoding="utf-8") as f:
+        for item in all_items:
+            f.write(item.model_dump_json() + "\n")
+
+    logger.info("Rebuilt %d items into %s with current validator", len(all_items), out_p)
+    return all_items
+
+
 def main():
     parser = argparse.ArgumentParser(description="Build and validate candidates.")
     parser.add_argument("--config", default="config.yaml", help="Path to config.yaml")
@@ -416,13 +502,18 @@ def main():
     parser.add_argument("--n-questions", type=int, default=None, help="Number of questions to process")
     parser.add_argument("--dry-run", type=int, default=None, help="Dry run with N questions")
     parser.add_argument("--offline-revalidate", action="store_true", help="Re-run validation offline without API calls")
+    parser.add_argument("--rebuild-items", action="store_true", help="Rebuild items_all.jsonl from raw_generations.jsonl")
     args = parser.parse_args()
+
+    if args.rebuild_items:
+        rebuild_items_all_from_raw()
+        return
 
     if args.offline_revalidate:
         revalidate_offline()
         return
 
-    print("For offline revalidation, run with --offline-revalidate")
+    print("For offline revalidation, run with --offline-revalidate. To rebuild items: --rebuild-items")
 
 
 if __name__ == "__main__":

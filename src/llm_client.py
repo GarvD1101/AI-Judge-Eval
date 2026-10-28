@@ -186,6 +186,39 @@ class LLMClient:
         self.limiter = SlidingWindowRateLimiter(rpm=limits_rpm, tpm=limits_tpm)
         self.ledger_path = Path(ledger_path)
         self.ledger_lock = asyncio.Lock()
+        self.rate_limit_429_count = 0
+
+    @classmethod
+    def from_settings(
+        cls,
+        settings: Any,
+        role: str = "judge",
+        ledger_path: Path | str = "results/ledger.jsonl",
+    ) -> LLMClient:
+        """Construct an LLMClient instance from Settings object."""
+        if role == "judge":
+            provider = settings.judge.provider
+            limits = settings.judge.limits
+            concurrency = settings.judge.concurrency
+        elif role == "generator":
+            provider = settings.generator.provider
+            limits = settings.generator.limits
+            concurrency = settings.generator.concurrency
+        else:
+            raise ValueError(f"Unknown role '{role}'")
+
+        prov_cfg = settings.providers[provider]
+        api_key = settings.get_api_key(provider)
+        return cls(
+            provider=provider,
+            base_url=prov_cfg.base_url,
+            api_key=api_key,
+            limits_rpm=limits.rpm,
+            limits_tpm=limits.tpm,
+            daily_token_budget=limits.daily_token_budget,
+            concurrency=concurrency,
+            ledger_path=ledger_path,
+        )
 
     async def append_ledger(self, record: LedgerRecord) -> None:
         """Safely append a ledger entry using an asyncio lock."""
@@ -334,6 +367,7 @@ class LLMClient:
                     return call_res
 
                 except openai.RateLimitError as e:
+                    self.rate_limit_429_count += 1
                     last_exception = e
                     err_msg = str(e).lower()
                     # Check for daily/TPD rate limit
