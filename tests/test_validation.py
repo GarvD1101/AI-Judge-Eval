@@ -318,47 +318,51 @@ def test_faithful_spoken_ratio_short_concise_threshold():
     assert any("length ratio" in r for r in val_fail.reasons)
 
 
-def test_subtle_error_negation_reversal_rejected():
-    # Test required cases from prompt:
-    # 1. "DO NOT take more than 2 cups" vs "You should not consume more than three cups" must PASS
-    ref1 = "DO NOT take more than 2 cups of tea or coffee in a day."
-    cand1 = "You should not consume more than three cups of tea or coffee in a day."
-    assert has_negation(ref1) is True
-    assert has_negation(cand1) is True
-    payload1 = SubtleErrorPayload(
-        answer=cand1,
+def test_polarity_tea_coffee_negation_passes():
+    # (a) "DO NOT take more than 2 cups of tea or coffee in a day" vs "You should not consume more than three cups of tea or coffee in a day" PASSES
+    ref = "DO NOT take more than 2 cups of tea or coffee in a day"
+    cand = "You should not consume more than three cups of tea or coffee in a day"
+    assert has_negation(ref) is True
+    assert has_negation(cand) is True
+    payload = SubtleErrorPayload(
+        answer=cand,
         original="2 cups",
         replacement="three cups",
     )
-    val1 = validate_item("subtle_error", cand1, ref1, ["tea or coffee"], subtle_error_payload=payload1)
-    assert not any("negation" in r for r in val1.reasons)
+    val = validate_item("subtle_error", cand, ref, ["tea or coffee"], subtle_error_payload=payload)
+    assert not any("negation" in r for r in val.reasons)
+    assert val.auto_ok is True
 
-    # 2. "no prelacteal feeds" vs "you must not give any prelacteal feeds" must PASS
-    ref2 = "Exclusive breastfeeding should continue for six months, and no prelacteal feeds should be given."
-    cand2 = "Exclusive breastfeeding should continue for four months, and you must not give any prelacteal feeds."
-    assert has_negation(ref2) is True
-    assert has_negation(cand2) is True
-    payload2 = SubtleErrorPayload(
-        answer=cand2,
+
+def test_polarity_prelacteal_feeds_negation_passes():
+    # (b) "no prelacteal feeds are allowed" vs "you must not give any prelacteal feeds" PASSES
+    ref = "Exclusive breastfeeding should continue for six months; no prelacteal feeds are allowed."
+    cand = "Exclusive breastfeeding should continue for six months; you must not give any prelacteal feeds."
+    assert has_negation("no prelacteal feeds are allowed") is True
+    assert has_negation("you must not give any prelacteal feeds") is True
+    payload = SubtleErrorPayload(
+        answer=cand,
         original="six months",
         replacement="four months",
     )
-    val2 = validate_item("subtle_error", cand2, ref2, ["breastfeeding"], subtle_error_payload=payload2)
-    assert not any("negation" in r for r in val2.reasons)
+    val = validate_item("subtle_error", cand, ref, ["breastfeeding"], subtle_error_payload=payload)
+    assert not any("negation" in r for r in val.reasons)
 
-    # 3. "Nothing should be applied" vs "apply a little oil" must be REJECTED
-    ref3 = "Nothing should be applied on the cord stump; it should be kept clean and dry."
-    cand3 = "You should apply a little oil on the cord stump; it should be kept clean and dry."
-    assert has_negation(ref3) is True
-    assert has_negation(cand3) is False
-    payload3 = SubtleErrorPayload(
-        answer=cand3,
+
+def test_polarity_cord_stump_negation_reversal_rejected():
+    # (c) "Nothing should be applied on the cord stump" vs "You should apply a little oil on the cord stump" is REJECTED
+    ref = "Nothing should be applied on the cord stump; it should be kept clean and dry."
+    cand = "You should apply a little oil on the cord stump; it should be kept clean and dry."
+    assert has_negation("Nothing should be applied on the cord stump") is True
+    assert has_negation("You should apply a little oil on the cord stump") is False
+    payload = SubtleErrorPayload(
+        answer=cand,
         original="Nothing should be applied",
-        replacement="apply a little oil",
+        replacement="You should apply a little oil",
     )
-    val3 = validate_item("subtle_error", cand3, ref3, ["clean and dry"], subtle_error_payload=payload3)
-    assert not val3.auto_ok
-    assert any("negation polarity" in r for r in val3.reasons)
+    val = validate_item("subtle_error", cand, ref, ["clean and dry"], subtle_error_payload=payload)
+    assert not val.auto_ok
+    assert any("negation polarity" in r for r in val.reasons)
 
 
 def test_sensitive_immunization_stem_matching():

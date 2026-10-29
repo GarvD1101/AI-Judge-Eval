@@ -83,6 +83,7 @@ class CandidateItem(BaseModel):
     off_target_topic: Optional[str] = None
     validation: ValidationResult = Field(default_factory=ValidationResult)
     include: bool = True
+    guideline_sensitive: bool = False
     validator_version: Optional[str] = None
     attempt_used: Optional[int] = 1
     text_sha1: Optional[str] = None
