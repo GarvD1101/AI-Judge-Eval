@@ -66,52 +66,99 @@ SENSITIVE_PATTERNS = [
 ]
 
 NUMBER_WORDS = {
-    "zero": "0",
-    "one": "1",
-    "two": "2",
-    "three": "3",
-    "four": "4",
-    "five": "5",
-    "six": "6",
-    "seven": "7",
-    "eight": "8",
-    "nine": "9",
-    "ten": "10",
-    "eleven": "11",
-    "twelve": "12",
-    "thirteen": "13",
-    "fourteen": "14",
-    "fifteen": "15",
-    "sixteen": "16",
-    "seventeen": "17",
-    "eighteen": "18",
-    "nineteen": "19",
-    "twenty": "20",
+    "twenty-nine": "29",
+    "twenty nine": "29",
+    "twenty-eight": "28",
+    "twenty eight": "28",
+    "twenty-seven": "27",
+    "twenty seven": "27",
+    "twenty-six": "26",
+    "twenty six": "26",
+    "twenty-five": "25",
+    "twenty five": "25",
+    "twenty-four": "24",
+    "twenty four": "24",
+    "twenty-three": "23",
+    "twenty three": "23",
+    "twenty-two": "22",
+    "twenty two": "22",
+    "twenty-one": "21",
+    "twenty one": "21",
     "thirty": "30",
+    "twenty": "20",
+    "nineteen": "19",
+    "eighteen": "18",
+    "seventeen": "17",
+    "sixteen": "16",
+    "fifteen": "15",
+    "fourteen": "14",
+    "thirteen": "13",
+    "twelve": "12",
+    "eleven": "11",
+    "ten": "10",
+    "nine": "9",
+    "eight": "8",
+    "seven": "7",
+    "six": "6",
+    "five": "5",
+    "four": "4",
+    "three": "3",
+    "two": "2",
+    "one": "1",
+    "zero": "0",
 }
 
 ORDINAL_WORDS = {
-    "first": "1st",
-    "second": "2nd",
-    "third": "3rd",
-    "fourth": "4th",
-    "fifth": "5th",
-    "sixth": "6th",
-    "seventh": "7th",
-    "eighth": "8th",
-    "ninth": "9th",
-    "tenth": "10th",
-    "eleventh": "11th",
-    "twelfth": "12th",
-    "thirteenth": "13th",
-    "fourteenth": "14th",
-    "fifteenth": "15th",
-    "sixteenth": "16th",
-    "seventeenth": "17th",
-    "eighteenth": "18th",
-    "nineteenth": "19th",
-    "twentieth": "20th",
+    "twenty-first": "21st",
+    "twenty first": "21st",
+    "twenty-second": "22nd",
+    "twenty second": "22nd",
+    "twenty-third": "23rd",
+    "twenty third": "23rd",
+    "twenty-fourth": "24th",
+    "twenty fourth": "24th",
+    "twenty-fifth": "25th",
+    "twenty fifth": "25th",
+    "twenty-sixth": "26th",
+    "twenty sixth": "26th",
+    "twenty-seventh": "27th",
+    "twenty seventh": "27th",
+    "twenty-eighth": "28th",
+    "twenty eighth": "28th",
+    "twenty-ninth": "29th",
+    "twenty ninth": "29th",
     "thirtieth": "30th",
+    "twentieth": "20th",
+    "nineteenth": "19th",
+    "eighteenth": "18th",
+    "seventeenth": "17th",
+    "sixteenth": "16th",
+    "fifteenth": "15th",
+    "fourteenth": "14th",
+    "thirteenth": "13th",
+    "twelfth": "12th",
+    "eleventh": "11th",
+    "tenth": "10th",
+    "ninth": "9th",
+    "eighth": "8th",
+    "seventh": "7th",
+    "sixth": "6th",
+    "fifth": "5th",
+    "fourth": "4th",
+    "third": "3rd",
+    "second": "2nd",
+    "first": "1st",
+}
+
+INCOMPLETE_IGNORE_TOKENS = {
+    "mean",
+    "means",
+    "use",
+    "used",
+    "using",
+    "should",
+    "must",
+    "can",
 }
 
 STOPWORDS = {
@@ -144,14 +191,36 @@ IRREGULAR_STEMS = {
 }
 
 
+def normalize_digit_ordinals(text: str) -> str:
+    """Normalize digit-suffix ordinals 1st..30th (including variants with spaces/hyphens) to canonical tokens."""
+    def _repl(m: re.Match) -> str:
+        num = int(m.group(1))
+        if 1 <= num <= 30:
+            if num in (1, 21):
+                suffix = "st"
+            elif num in (2, 22):
+                suffix = "nd"
+            elif num in (3, 23):
+                suffix = "rd"
+            else:
+                suffix = "th"
+            return f"{num}{suffix}"
+        return m.group(0)
+
+    return re.sub(r"\b(\d{1,2})\s*[-]?\s*(?:st|nd|rd|th)\b", _repl, text, flags=re.IGNORECASE)
+
+
 def normalize_numbers(text: str) -> str:
-    """Normalize number words (one..twenty, thirty) and ordinals (first..thirtieth) to digits."""
+    """Normalize number words and ordinals up to 30th to canonical tokens."""
     if not text:
         return ""
     lower = text.lower()
-    # Ordinals first so "first" is not matched by partial words
+    # 1. Normalize digit-suffix ordinals up to 30th
+    lower = normalize_digit_ordinals(lower)
+    # 2. Normalize word ordinals up to 30th
     for ord_w, ord_d in ORDINAL_WORDS.items():
         lower = re.sub(r"\b" + ord_w + r"\b", ord_d, lower)
+    # 3. Normalize cardinal number words
     for num_w, num_d in NUMBER_WORDS.items():
         lower = re.sub(r"\b" + num_w + r"\b", num_d, lower)
     return lower
@@ -422,10 +491,11 @@ def validate_incomplete(
         retained_tokens.update(get_content_words(rkp))
 
     for dkp in payload.dropped_key_points:
-        dkp_words = set(get_content_words(dkp))
+        dkp_words = set(get_content_words(dkp)) - INCOMPLETE_IGNORE_TOKENS
         distinctive = dkp_words - retained_tokens
         if not distinctive:
             distinctive = dkp_words  # fallback if all overlapped
+        distinctive = distinctive - INCOMPLETE_IGNORE_TOKENS
 
         if distinctive:
             absent_tokens = [t for t in distinctive if t not in cand_words and stem(t) not in cand_stems]

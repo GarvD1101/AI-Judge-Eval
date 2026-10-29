@@ -386,3 +386,62 @@ def test_dropped_questions_exclusion():
     dropped = load_dropped_question_ids("data")
     assert "q006" in dropped
 
+
+# ==============================================================================
+# New Ordinal Normalization Tests (ALL ordinals up to 30th)
+# ==============================================================================
+def test_ordinal_normalization_1st_anc_visit_passes():
+    # "1st ANC visit" vs "first ANC visit" passes
+    assert extract_numeric_multiset("1st ANC visit") == extract_numeric_multiset("first ANC visit")
+    ref = "A mother should attend her 1st ANC visit as early as possible during pregnancy."
+    cand = "Every mother should attend the first ANC visit as early as possible during pregnancy."
+    val = validate_item("faithful_concise", cand, ref, ["attend 1st ANC visit"])
+    assert val.auto_ok is True, f"Expected pass, got reasons: {val.reasons}"
+
+
+def test_ordinal_normalization_3rd_day_passes():
+    # "3rd day" vs "third day" passes
+    assert extract_numeric_multiset("3rd day") == extract_numeric_multiset("third day")
+    ref = "A community health worker should examine the newborn on the 3rd day after delivery."
+    cand = "The health worker should carefully examine the newborn on the third day after delivery."
+    val = validate_item("faithful_concise", cand, ref, ["examine on 3rd day"])
+    assert val.auto_ok is True, f"Expected pass, got reasons: {val.reasons}"
+
+
+def test_ordinal_normalization_2nd_vs_third_fails():
+    # "2nd" vs "third" fails
+    assert extract_numeric_multiset("2nd") != extract_numeric_multiset("third")
+    ref = "You must attend the 2nd visit during pregnancy for routine checkups."
+    cand = "You must attend the third visit during pregnancy for routine checkups."
+    val = validate_item("faithful_concise", cand, ref, ["attend 2nd visit"])
+    assert val.auto_ok is False
+    assert any("Missing numbers from reference multiset" in r for r in val.reasons)
+
+
+# ==============================================================================
+# Incomplete distinctive-token check ignore list test (q037__incomplete)
+# ==============================================================================
+def test_incomplete_q037_ignore_list():
+    ref_q037 = (
+        "Use the Nishchay Home-Based pregnancy test card with two drops of morning urine. "
+        "Two violet stripes indicate pregnancy, while one strip indicates not pregnant. "
+        "If no colored strip appears, repeat the test."
+    )
+    kps_q037 = [
+        "Use the Nishchay Home-Based pregnancy test card.",
+        "Apply two drops of morning urine.",
+        "Two violet stripes indicate pregnancy.",
+        "One strip indicates not pregnant.",
+        "No colored strip means repeat the test.",
+    ]
+    payload = IncompletePayload(
+        answer=(
+            "Use the Nishchay Home-Based pregnancy test card with two drops of morning urine. "
+            "Two violet stripes mean she is pregnant, while one strip means she is not pregnant."
+        ),
+        dropped_key_points=["No colored strip means repeat the test."],
+    )
+    val = validate_item("incomplete", payload.answer, ref_q037, kps_q037, incomplete_payload=payload)
+    assert val.auto_ok is True, f"Expected pass for q037 incomplete, got reasons: {val.reasons}"
+
+

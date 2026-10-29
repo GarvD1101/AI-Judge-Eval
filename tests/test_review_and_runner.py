@@ -73,6 +73,20 @@ def test_export_review_sampling_rule():
     assert len(sampled) == 10 + 10 + 10 + 4 + 4 + 4  # 42 total
 
 
+def test_export_review_excludes_auto_ok_false():
+    # Test that items with auto_ok=False are strictly excluded from candidate review sheet sampling
+    valid_item = _make_dummy_item("valid_1", "faithful_concise", label_pass=True)
+    invalid_item = _make_dummy_item("invalid_1", "faithful_concise", label_pass=True)
+    invalid_item.validation.auto_ok = False
+    invalid_item.validation.reasons = ["Failed validation test"]
+
+    sampled, stats = sample_candidates_for_review([valid_item, invalid_item], seed=42)
+    assert len(sampled) == 1
+    assert sampled[0].item_id == "valid_1"
+    assert stats["faithful_concise"]["total"] == 1
+    assert stats["faithful_concise"]["sampled"] == 1
+
+
 def test_export_and_import_review_flow():
     with tempfile.TemporaryDirectory() as tmpdir:
         tmp_path = Path(tmpdir)

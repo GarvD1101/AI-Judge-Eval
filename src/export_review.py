@@ -56,8 +56,11 @@ def sample_candidates_for_review(
     if dropped_ids is None:
         dropped_ids = set()
 
-    # Filter out dropped question IDs
-    valid_items = [it for it in items if it.question_id not in dropped_ids and it.question_id != "q006"]
+    # Filter out dropped question IDs AND invalid items (keep only auto_ok=True)
+    valid_items = [
+        it for it in items
+        if it.question_id not in dropped_ids and it.question_id != "q006" and it.validation.auto_ok
+    ]
 
     # Group by candidate type
     by_type: Dict[str, List[CandidateItem]] = {}

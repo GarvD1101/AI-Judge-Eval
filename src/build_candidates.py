@@ -857,58 +857,29 @@ async def generate_candidates_async(
     print(f"Candidate review sheet successfully written to: {review_csv_path}")
 
 
-def revalidate_offline(raw_gen_path: Path | str = "data/candidates/raw_generations.jsonl") -> None:
+def revalidate_offline(raw_gen_path: Path | str = "data/candidates/raw_generations.jsonl") -> List[CandidateItem]:
     """Run validation strictly offline on raw_generations.jsonl without making any API calls."""
-    q_map = load_all_known_questions("data")
-    dropped_ids = load_dropped_question_ids("data")
-    path = Path(raw_gen_path)
-    if not path.is_file():
-        print(f"ERROR: {path} not found for offline revalidation.", file=sys.stderr)
-        sys.exit(1)
+    items = rebuild_items_all_from_raw(raw_gen_path=raw_gen_path)
 
+    # 36 questions * 6 types = 216 total potential slots
     type_counts = {t: {"generated": 0, "valid": 0, "invalid": 0, "null": 0} for t in ALL_CANDIDATE_TYPES}
-    invalid_attempt_1_items: List[CandidateItem] = []
+    invalid_items: List[CandidateItem] = []
 
-    with open(path, "r", encoding="utf-8") as f:
-        for line in f:
-            line = line.strip()
-            if not line:
-                continue
-            entry = json.loads(line)
-            qid = entry.get("question_id")
-            if not qid or qid not in q_map or qid in dropped_ids or qid == "q006":
-                continue
+    for it in items:
+        c_type = it.type
+        type_counts[c_type]["generated"] += 1
+        if it.validation.auto_ok:
+            type_counts[c_type]["valid"] += 1
+        else:
+            type_counts[c_type]["invalid"] += 1
+            invalid_items.append(it)
 
-            q = q_map[qid]
-            pj = entry.get("parsed_json")
-            if not pj:
-                clean_text, _, _ = strip_thinking_tags(entry.get("raw_text", ""))
-                json_str = extract_balanced_json(clean_text)
-                if json_str:
-                    try:
-                        pj = json.loads(json_str)
-                    except Exception:
-                        pj = None
-
-            if not pj or not isinstance(pj, dict):
-                for c_type in type_counts:
-                    type_counts[c_type]["null"] += 1
-                continue
-
-            items_dict, _ = parse_variants_from_dict(pj, q, entry.get("model", "qwen/qwen3.8-27b"))
-            for c_type, item in items_dict.items():
-                if item is None:
-                    type_counts[c_type]["null"] += 1
-                else:
-                    type_counts[c_type]["generated"] += 1
-                    if item.validation.auto_ok:
-                        type_counts[c_type]["valid"] += 1
-                    else:
-                        type_counts[c_type]["invalid"] += 1
-                        invalid_attempt_1_items.append(item)
+    # Compute null counts (36 questions expected per type)
+    for c_type in ALL_CANDIDATE_TYPES:
+        type_counts[c_type]["null"] = 36 - type_counts[c_type]["generated"]
 
     print("\n" + "=" * 70)
-    print("ATTEMPT 1 VALIDATION TABLE (OFFLINE RE-VALIDATION)")
+    print("OFFLINE RE-VALIDATION TABLE (ALL CANDIDATES)")
     print("=" * 70)
     print(f"{'Type':<25} {'Generated':<10} {'Valid':<10} {'Invalid':<10} {'Null':<10}")
     print("-" * 65)
@@ -916,15 +887,27 @@ def revalidate_offline(raw_gen_path: Path | str = "data/candidates/raw_generatio
         print(f"{c_type:<25} {cnts['generated']:<10} {cnts['valid']:<10} {cnts['invalid']:<10} {cnts['null']:<10}")
 
     print("\n" + "=" * 70)
-    print("ATTEMPT 1 INVALID ITEMS DETAILS (FOR EVERY INVALID ITEM)")
+    print("INVALID ITEMS DETAILS")
     print("=" * 70)
-    if not invalid_attempt_1_items:
-        print("None! All Attempt 1 generated variants passed validation.")
+    if not invalid_items:
+        print("None! All finalized candidate items passed validation.")
     else:
-        for idx, it in enumerate(invalid_attempt_1_items, start=1):
-            print(f"\n[{idx}/{len(invalid_attempt_1_items)}] Item ID: {it.item_id}")
+        for idx, it in enumerate(invalid_items, start=1):
+            print(f"\n[{idx}/{len(invalid_items)}] Item ID: {it.item_id}")
             print(f"Candidate Text: {it.candidate_answer}")
             print(f"Validation Reasons: {it.validation.reasons}")
+
+    print("\n" + "=" * 70)
+    print("STATUS OF q025 AND q037 ITEMS")
+    print("=" * 70)
+    for qid in ["q025", "q037"]:
+        q_items = [it for it in items if it.question_id == qid]
+        print(f"\n--- {qid.upper()} Items ({len(q_items)} variants present) ---")
+        for it in q_items:
+            status_str = "VALID (auto_ok=True)" if it.validation.auto_ok else f"INVALID (auto_ok=False) - {it.validation.reasons}"
+            print(f"  * {it.item_id} (Attempt {it.attempt_used}): {status_str}")
+
+    return items
 
 
 def rebuild_items_all_from_raw(
