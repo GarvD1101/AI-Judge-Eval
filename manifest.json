@@ -1,0 +1,5 @@
+{
+  "generator_model": "qwen/qwen3.8-27b",
+  "candidate_export_sampling_seed": 42,
+  "export_sampling_seed": 42
+}

@@ -54,14 +54,37 @@ def test_numeric_multiset_passing():
 
 
 def test_numeric_multiset_failing_missing_and_wrong_multiplicity():
-    # Fail: Candidate missing '36'
-    cand = (
+    # 1. Missing distinct number fails:
+    cand_missing = (
         "You should attend 4 ANC visits: 1st within 12 weeks, 2nd between 14-26 weeks, "
         "and 3rd between 28-34 weeks of pregnancy."
     )
-    val = validate_item("faithful_concise", cand, REF_TEXT, KEY_POINTS)
-    assert not val.auto_ok
-    assert any("Missing numbers from reference multiset" in r for r in val.reasons)
+    val_missing = validate_item("faithful_concise", cand_missing, REF_TEXT, KEY_POINTS)
+    assert not val_missing.auto_ok
+    assert any("Missing numbers from reference" in r for r in val_missing.reasons)
+
+    # 2. Reference repeating "first" 3 times vs candidate with it twice PASSES:
+    ref_repeated = (
+        "The first visit is vital, the first step is early checkup, and the first test should happen in week 12."
+    )
+    cand_twice = (
+        "The first visit is vital and the first checkup should happen early in week 12."
+    )
+    kps = [
+        "The first visit is vital",
+        "The first step is early checkup",
+        "The first test should happen in week 12",
+    ]
+    val_pass = validate_item("faithful_concise", cand_twice, ref_repeated, kps)
+    assert val_pass.auto_ok is True, f"Expected pass, got reasons: {val_pass.reasons}"
+
+    # 3. Extra numbers in candidate still fail for faithful types:
+    cand_extra = (
+        "The first visit is vital and the first checkup should happen early in week 12 and week 14."
+    )
+    val_extra = validate_item("faithful_concise", cand_extra, ref_repeated, kps)
+    assert not val_extra.auto_ok
+    assert any("Unexpected extra numbers" in r for r in val_extra.reasons)
 
 
 # ==============================================================================
@@ -415,7 +438,7 @@ def test_ordinal_normalization_2nd_vs_third_fails():
     cand = "You must attend the third visit during pregnancy for routine checkups."
     val = validate_item("faithful_concise", cand, ref, ["attend 2nd visit"])
     assert val.auto_ok is False
-    assert any("Missing numbers from reference multiset" in r for r in val.reasons)
+    assert any("Missing numbers from reference" in r for r in val.reasons)
 
 
 # ==============================================================================

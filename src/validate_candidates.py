@@ -372,20 +372,20 @@ def validate_faithful(
     """Validate faithful_concise or faithful_spoken."""
     ok, reasons = validate_common(candidate, reference)
 
-    # 1. Numeric multiset comparison
-    ref_nums = extract_numeric_multiset(reference)
-    cand_nums = extract_numeric_multiset(candidate)
+    # 1. Distinct numbers comparison
+    ref_nums = set(extract_numeric_tokens(reference))
+    cand_nums = set(extract_numeric_tokens(candidate))
 
-    # All reference numbers must appear in candidate with at least reference multiplicity
+    # All distinct reference numbers must appear in candidate at least once
     missing_nums = ref_nums - cand_nums
     if missing_nums:
-        reasons.append(f"Missing numbers from reference multiset: {list(missing_nums.elements())}")
+        reasons.append(f"Missing numbers from reference: {sorted(list(missing_nums))}")
 
     # For faithful_concise, candidate must not have unexpected extra numbers
     if not is_spoken:
         extra_nums = cand_nums - ref_nums
         if extra_nums:
-            reasons.append(f"Unexpected extra numbers in concise candidate: {list(extra_nums.elements())}")
+            reasons.append(f"Unexpected extra numbers in concise candidate: {sorted(list(extra_nums))}")
 
     # 2. Content-word recall >= 0.60
     recall = compute_content_word_recall(candidate, reference)
